@@ -17,12 +17,15 @@
 
 """ Module """
 
+import os
+
 from pylon.core.tools import log  # pylint: disable=E0611,E0401
 from pylon.core.tools import module  # pylint: disable=E0611,E0401
 
 import arbiter  # pylint: disable=E0611,E0401
 
 from .tools.housekeeper import RoomHousekeeper
+from .utils.otel_handler import OTELLogBridge
 
 
 class Module(module.ModuleModel):
@@ -37,6 +40,9 @@ class Module(module.ModuleModel):
         #
         self.room_cache = {}
         self.room_timestamp = {}
+        #
+        # OTEL Log Bridge for exporting logs via OTLP
+        self.otel_bridge = None
 
     def init(self):
         """ Init module """
@@ -52,10 +58,53 @@ class Module(module.ModuleModel):
         self.event_node.subscribe("log_data", self.on_log_data)
         # RoomHousekeeper
         RoomHousekeeper(self).start()
+        # OTEL Log Bridge (optional - enabled via config or env var)
+        self._init_otel_bridge()
+
+    def _init_otel_bridge(self):
+        """Initialize OTEL Log Bridge if enabled."""
+        # Check if OTEL export is enabled
+        otel_config = self.descriptor.config.get('otel_export', {})
+        otel_enabled = otel_config.get('enabled', False)
+
+        # Environment variable override
+        env_enabled = os.environ.get('LOGGING_HUB_OTEL_ENABLED', '').lower()
+        if env_enabled == 'true':
+            otel_enabled = True
+        elif env_enabled == 'false':
+            otel_enabled = False
+
+        if not otel_enabled:
+            log.info("OTEL Log Bridge is DISABLED (set otel_export.enabled: true in config)")
+            return
+
+        # Get OTEL endpoint from config or env
+        endpoint = os.environ.get(
+            'LOGGING_HUB_OTEL_ENDPOINT',
+            otel_config.get('endpoint', 'http://otel-collector:4317')
+        )
+        service_name = otel_config.get('service_name', 'pylon-logging-hub')
+        insecure = otel_config.get('insecure', True)
+
+        # Initialize the bridge
+        self.otel_bridge = OTELLogBridge(
+            endpoint=endpoint,
+            service_name=service_name,
+            insecure=insecure,
+        )
+
+        if self.otel_bridge.init():
+            log.info(f"OTEL Log Bridge enabled - exporting logs to {endpoint}")
+        else:
+            log.warning("OTEL Log Bridge initialization failed - logs will not be exported to OTEL")
+            self.otel_bridge = None
 
     def deinit(self):
         """ De-init module """
         log.info("De-initializing module")
+        # OTEL Log Bridge
+        if self.otel_bridge:
+            self.otel_bridge.shutdown()
         # EventNode
         self.event_node.unsubscribe("log_data", self.on_log_data)
         self.event_node.stop()

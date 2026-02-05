@@ -65,6 +65,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                     self.room_cache[room].pop(0)
             #
         #
+        # Emit to WebSocket for real-time UI streaming
         for room, records in sio_rooms.items():
             # log.info("--> Room: %s = %s", room, len(records))
             #
@@ -73,3 +74,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                 data=records,
                 room=room,
             )
+        #
+        # Export to OTEL Collector for durable storage/routing
+        if self.otel_bridge and self.otel_bridge.enabled:
+            self.otel_bridge.emit_batch(data["records"])
